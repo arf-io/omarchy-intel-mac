@@ -1,0 +1,129 @@
+#!/usr/bin/ash
+AM=/run/am
+_wifi_iface() {
+    local d
+    for d in /sys/class/net/*/phy80211 /sys/class/net/*/wireless; do
+        [ -e "$d" ] || continue
+        d=${d%/*}; echo "${d##*/}"; return 0
+    done
+    return 1
+}
+
+_wifi_load_driver() {
+    # explicit modprobe per PCI id. The ISO lets the open drivers autoload (one ISO, every
+    # Mac), so for wl first unload bcma/b43/ssb/brcmsmac, which grab the BCM4360 etc. first.
+    local dev ven id mod
+    udevadm settle -t 10 2>/dev/null
+    for dev in /sys/bus/pci/devices/*; do
+        [ "$(cat "$dev/class")" = "0x028000" ] || continue
+        ven=$(cat "$dev/vendor"); id=$(cat "$dev/device")
+        mod=$(awk -v k="${ven#0x}:${id#0x}" '$1==k {print $2}' /etc/arch-mac-wifi.tab)
+        [ -n "$mod" ] || mod=brcmfmac
+        echo ":: Wi-Fi ${ven#0x}:${id#0x} -> $mod"
+        if [ "$mod" = wl ]; then
+            modprobe -r b43 b43legacy bcma ssb brcmsmac brcmfmac 2>/dev/null
+        fi
+        modprobe "$mod" || echo "   modprobe $mod failed"
+    done
+}
+
+_scan() {
+    # Wi-Fi networks into /tmp/ssids (escaped SSIDs as iw prints them), strongest first
+    local w
+    w=$(_wifi_iface) || return 1
+    ip link set "$w" up 2>/dev/null
+    iw dev "$w" scan 2>/dev/null | awk '
+        /^BSS / { if (ssid != "") print sig "\t" ssid; ssid=""; sig=-100 }
+        /\tsignal:/ { sig=$2 }
+        /^\tSSID: / { sub(/^\tSSID: /, ""); ssid=$0 }
+        END { if (ssid != "") print sig "\t" ssid }' | sort -rn | awk -F'\t' '!seen[$2]++ {print $2}' > /tmp/ssids
+    [ -s /tmp/ssids ]
+}
+
+_join_wifi() {
+    # $1 = SSID as iw prints it (\x escapes). Writes /run/arch-mac/wpa.conf; am-netd connects.
+    local hex psk key ssid
+    hex=$(printf '%b' "$1" | hexdump -ve '1/1 "%.2x"')
+    printf 'Wi-Fi passphrase for "%b" (Enter for an open network): ' "$1"
+    stty -echo 2>/dev/null; IFS= read -r psk; stty echo 2>/dev/null; echo
+    mkdir -p /run/arch-mac && chmod 700 /run/arch-mac
+    umask 077
+    if [ -n "$psk" ]; then
+        ssid=$(printf '%b' "$1")
+        if [ "${#psk}" = 64 ] && ! printf '%s' "$psk" | grep -q '[^[:xdigit:]]'; then
+            key=$psk
+        else
+            key=$(printf '%s\n' "$psk" | wpa_passphrase "$ssid" | sed -n 's/^[[:space:]]*psk=\([[:xdigit:]]\{64\}\)$/\1/p')
+        fi
+        if [ -z "$key" ]; then
+            echo "A WPA passphrase must be 8–63 characters or 64 hex digits. Select the network to retry."
+            return 1
+        fi
+        printf 'ctrl_interface=/run/arch-mac/wpa\nnetwork={\n\tssid=%s\n\tscan_ssid=1\n\tpsk=%s\n}\n' "$hex" "$key" > /run/arch-mac/wpa.conf.new
+    else
+        printf 'ctrl_interface=/run/arch-mac/wpa\nnetwork={\n\tssid=%s\n\tscan_ssid=1\n\tkey_mgmt=NONE\n}\n' "$hex" > /run/arch-mac/wpa.conf.new
+    fi
+    mv /run/arch-mac/wpa.conf.new /run/arch-mac/wpa.conf
+    echo "Joining Wi-Fi. If it does not connect, select its number again to retry."
+    psk=
+    [ -f "$AM/wpa.pid" ] && kill "$(cat "$AM/wpa.pid")" 2>/dev/null   # am-netd restarts it
+    rm -f "$AM/wpa.pid"
+}
+
+
+omacarchy_mount() {
+    modprobe nbd || return 1
+    while ! nbd-client "$omacarchy_peer" -N archiso -persist /dev/nbd0; do
+        echo "Waiting for the OMACARCHY ISO at $omacarchy_peer"
+        sleep 2
+    done
+    unset archisosearchfilename archisosearchuuid
+    export archisodevice=/dev/nbd0
+    archiso_mount_handler "$1"
+}
+
+run_hook() {
+    export copytoram=n
+    local servers wifi choice ssid peer n
+    servers=$(getarg omacarchy_server)
+    [ -n "$servers" ] || return 0
+    modprobe -a thunderbolt thunderbolt_net 2>/dev/null
+    _wifi_load_driver
+    mkdir -p "$AM"
+    am-netd >/dev/null 2>&1 &
+    echo 'Connecting over Thunderbolt or Ethernet. Available Wi-Fi networks appear below.'
+    while :; do
+        for peer in ${servers//,/ }; do
+            if [ "$(nc -w 2 "$peer" 10809 </dev/null | head -c 8)" = NBDMAGIC ]; then
+                omacarchy_peer=$peer
+                export mount_handler=omacarchy_mount
+                return 0
+            fi
+        done
+        wifi=$(_wifi_iface)
+        if [ -n "$wifi" ] && _scan; then
+            n=0
+            while IFS= read -r ssid; do n=$((n + 1)); printf '%d) %b\n' "$n" "$ssid"; done </tmp/ssids
+            printf 'Wi-Fi number (Enter to keep trying wired): '
+            if read -r -t 4 choice; then
+                case $choice in
+                    ''|*[!0-9]*) ;;
+                    *) ssid=$(sed -n "${choice}p" /tmp/ssids); [ -z "$ssid" ] || _join_wifi "$ssid" ;;
+                esac
+            fi
+        else
+            sleep 2
+        fi
+    done
+}
+
+run_latehook() {
+    [ -n "$omacarchy_peer" ] || return 0
+    # NetworkManager must leave the link that backs the entire live root up.
+    local nic
+    nic=$(ip route get "$omacarchy_peer" | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
+    if [ -n "$nic" ]; then
+        mkdir -p /sysroot/etc/NetworkManager/conf.d
+        printf '[keyfile]\nunmanaged-devices=interface-name:%s\n' "$nic" > /sysroot/etc/NetworkManager/conf.d/omacarchy-boot-link.conf
+    fi
+}

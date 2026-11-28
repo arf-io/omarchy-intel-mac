@@ -1,0 +1,33 @@
+#!/bin/bash
+# Create a standalone EFI bootstrap for a read-only OMACARCHY NBD export.
+set -euo pipefail
+if (( $# != 3 )); then
+  echo "Usage: $0 OMACARCHY.iso SERVER_IP[,SERVER_IP...] OUTPUT.zip" >&2
+  exit 2
+fi
+iso=$(realpath "$1")
+servers=$2
+output=$(realpath -m "$3")
+[[ ! -e $output ]] || { echo "Output exists" >&2; exit 1; }
+python - "$servers" <<'PY'
+from ipaddress import IPv4Address
+import sys
+for value in sys.argv[1].split(","):
+    IPv4Address(value)
+PY
+tmp=$(mktemp -d)
+trap 'rm -r -- "$tmp"' EXIT
+mkdir -p "$tmp/EFI/BOOT" "$tmp/EFI/OMACARCHY"
+cd "$tmp"
+for f in vmlinuz-linux-hardened initramfs-linux-hardened.img; do
+  bsdtar -xOf "$iso" "arch/boot/x86_64/$f" >"EFI/OMACARCHY/$f"
+done
+cat > grub.cfg <<CFG
+search --file --set=root /EFI/OMACARCHY/vmlinuz-linux-hardened
+linux /EFI/OMACARCHY/vmlinuz-linux-hardened archisobasedir=arch omacarchy_server=$servers copytoram=n initramfs_async=0
+initrd /EFI/OMACARCHY/initramfs-linux-hardened.img
+boot
+CFG
+grub-mkstandalone -O x86_64-efi --locales='' --fonts='' \
+  -o EFI/BOOT/BOOTX64.EFI boot/grub/grub.cfg=grub.cfg
+bsdtar -caf "$output" EFI

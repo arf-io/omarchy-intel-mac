@@ -1,0 +1,15 @@
+pkgname=arch-mac-graphics
+pkgver=1
+pkgrel=1
+pkgdesc='Prefer the discrete GPU in Intel Mac Wayland sessions'
+arch=(any)
+depends=(python systemd)
+source=(graphics-env 61-arch-mac-graphics.rules uwsm-env)
+sha256sums=(SKIP SKIP SKIP)
+package() {
+  install -Dm755 "$srcdir/graphics-env" "$pkgdir/usr/lib/arch-mac/graphics-env"
+  install -Dm644 "$srcdir/61-arch-mac-graphics.rules" "$pkgdir/usr/lib/udev/rules.d/61-arch-mac-graphics.rules"
+  install -Dm644 "$srcdir/uwsm-env" "$pkgdir/usr/share/uwsm/env.d/15-arch-mac-graphics"
+  mkdir -p "$pkgdir/usr/lib/systemd/user-environment-generators"
+  ln -s ../../arch-mac/graphics-env "$pkgdir/usr/lib/systemd/user-environment-generators/60-arch-mac-graphics"
+}

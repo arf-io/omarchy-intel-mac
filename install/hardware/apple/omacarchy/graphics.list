@@ -1,0 +1,27 @@
+# Open drivers for GPUs shipped in Intel Macs, including Xwayland and video acceleration.
+local:arch-mac-graphics
+mesa
+mesa-utils
+libglvnd
+vulkan-icd-loader
+vulkan-mesa-implicit-layers
+vulkan-mesa-layers
+vulkan-intel
+vulkan-radeon
+vulkan-nouveau
+vulkan-swrast
+vulkan-tools
+intel-media-driver
+libva-intel-driver
+libva-utils
+libvdpau
+vdpauinfo
+amdgpu_top
+intel-gpu-tools
+radeontop
+nvtop
+xorg-xwayland
+xf86-video-amdgpu
+xf86-video-ati
+xf86-video-intel
+xf86-video-nouveau

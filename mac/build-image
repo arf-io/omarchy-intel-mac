@@ -1,0 +1,19 @@
+#!/bin/bash
+# Build the native Omarchy runtime as the caller, then assemble the boot media.
+set -euo pipefail
+here=$(realpath "$(dirname "$0")")
+if (( $# != 4 )); then
+  echo "Usage: $0 OMARCHY-4.5.0.iso ARCH-ON-MAC.iso ARCH-ON-MAC-esp-linux.zip OUTPUT.iso" >&2
+  exit 2
+fi
+inputs=("$(realpath "$1")" "$(realpath "$2")" "$(realpath "$3")" "$(realpath -m "$4")")
+[[ ! -e ${inputs[3]} && ! -e ${inputs[3]}.sha256 ]] || { echo "Output exists" >&2; exit 1; }
+work=$(mktemp -d)
+trap 'sudo rm -rf -- "$work"' EXIT
+mkdir "$work/runtime" "$work/audio"
+cp -a "$here/pkgbuilds/snd-hda-macbookpro-dkms-git/." "$work/audio/"
+(cd "$work/audio" && makepkg --nodeps --nocheck)
+cp "$here/packaging/PKGBUILD" "$work/runtime/"
+(cd "$work/runtime" && OMARCHY_SRC="$(dirname "$here")" makepkg --nodeps --nocheck)
+sudo python "$here/image.py" "${inputs[@]}" "$work/runtime/"*.pkg.tar.zst "$work"
+sudo chown --reference="$work" -- "${inputs[3]}" "${inputs[3]}.sha256"

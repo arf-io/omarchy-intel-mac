@@ -1,0 +1,12 @@
+[Unit]
+Description=Select Intel Mac drivers for the Omarchy installer
+After=systemd-udev-trigger.service
+Before=iwd.service NetworkManager.service getty@tty1.service
+ConditionArchitecture=x86-64
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python /usr/share/omacarchy/hardware.py live
+
+[Install]
+WantedBy=multi-user.target

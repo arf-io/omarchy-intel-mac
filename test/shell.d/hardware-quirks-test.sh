@@ -317,3 +317,34 @@ run_leaf user/hardware/fix-nouveau-cursor.sh >/dev/null
 (( $(grep -c 'no_hardware_cursors = true' "$root/home/.config/hypr/looknfeel.lua") == 1 )) ||
   fail "nouveau cursor setup enables software cursors once however often it runs"
 pass "nouveau cursor setup is idempotent"
+
+# Model selection and the radio are independent. Two MacBookPro11 machines
+# can need different, mutually exclusive drivers for the same Wi-Fi slot.
+PYTHONPATH="$ROOT/install/hardware/apple/omacarchy" python - <<'PY'
+import tempfile
+from pathlib import Path
+import hardware
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    models = root / "sys/class/dmi/id"
+    wifi = root / "sys/bus/pci/devices/0000:03:00.0"
+    models.mkdir(parents=True)
+    wifi.mkdir(parents=True)
+    (models / "product_name").write_text("MacBookPro11,4\n")
+    (wifi / "class").write_text("0x028000\n")
+    (wifi / "vendor").write_text("0x14e4\n")
+    for pci, driver, blacklist in (("0x43a0", "wl", "brcmfmac"), ("0x43ba", "brcmfmac", "wl")):
+        (wifi / "device").write_text(pci + "\n")
+        family, chips = hardware.selection(*hardware.detect(root / "sys"))
+        hardware.configure(root, family, chips)
+        assert driver in (root / "etc/modules-load.d/omacarchy.conf").read_text().splitlines()
+        assert "blacklist " + blacklist in (root / "etc/modprobe.d/broadcom-wl-dkms.conf").read_text()
+        assert ("broadcom-wl-dkms" in hardware.packages(family, chips)) == (driver == "wl")
+    family, chips = hardware.selection("MacBookPro16,1", ["14e4:4464"])
+    assert "t2gmux" in family["initramfs_modules"]
+    assert "arch-mac-kait2en" in hardware.packages(family, chips)
+    assert "mbpfan" not in hardware.packages(family, chips)
+    assert hardware.packages(*hardware.selection("ThinkPad", ["14e4:43a0"])) == []
+PY
+pass "Intel Mac GPU and PCI radio select the matching driver profile"

@@ -1,0 +1,43 @@
+# Maintainer: arch-on-mac
+# Power defaults for Intel Macs: quiet when idle, full speed on the charger.
+#   - GNOME's power modes (power-profiles-daemon) follow the power source: performance on the
+#     charger, balanced on battery (/etc/arch-mac/power.conf);
+#   - audio codec power saving, SATA link power management, no NMI watchdog, lazier writeback;
+#   - Intel graphics: framebuffer compression and HuC.
+# Deliberately NOT here: blanket PCI/USB runtime power management (powertop --auto-tune
+# style). On Macs it is what breaks the FaceTime camera, Thunderbolt hot-plug and USB input
+# devices; `powertop` is installed to look at the numbers and try such tunings by hand.
+# thermald and the fan daemon (mbpfan / t2fanrd) are enabled by the installer.
+pkgname=arch-mac-power
+pkgver=2026.11.25
+pkgrel=1
+pkgdesc='Arch-on-Mac power defaults: charger-following power profile, audio/SATA/graphics power saving'
+arch=(any)
+url='https://archlinux.org'
+license=('MIT')
+# python-gobject: powerprofilesctl is a Python program that imports gi; power-profiles-daemon
+# lists it only as optional, and a base install without the desktop group does not have it.
+depends=(power-profiles-daemon python-gobject systemd sh)
+options=(!debug)
+backup=(etc/arch-mac/power.conf)
+source=(arch-mac-power.modprobe 90-arch-mac-power.sysctl 90-arch-mac-power.rules power.conf
+        arch-mac-power-source arch-mac-power-source.service)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP)
+
+check() {
+  cd "$srcdir"
+  sh -n arch-mac-power-source
+  ( . ./power.conf && [ -n "$ON_AC" ] && [ -n "$ON_BATTERY" ] )
+}
+
+package() {
+  cd "$srcdir"
+  install -Dm644 arch-mac-power.modprobe   "$pkgdir/usr/lib/modprobe.d/arch-mac-power.conf"
+  install -Dm644 90-arch-mac-power.sysctl  "$pkgdir/usr/lib/sysctl.d/90-arch-mac-power.conf"
+  install -Dm644 90-arch-mac-power.rules   "$pkgdir/usr/lib/udev/rules.d/90-arch-mac-power.rules"
+  install -Dm644 power.conf                "$pkgdir/etc/arch-mac/power.conf"
+  install -Dm755 arch-mac-power-source     "$pkgdir/usr/lib/arch-mac/power-source"
+  install -Dm644 arch-mac-power-source.service "$pkgdir/usr/lib/systemd/system/arch-mac-power-source.service"
+  install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  ln -s ../arch-mac-power-source.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/arch-mac-power-source.service"
+}

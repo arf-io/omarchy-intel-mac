@@ -1,0 +1,62 @@
+# Wi-Fi decision table, keyed by PCI vendor:device of the 0x0280 network controller.
+
+[chip."14e4:4328"]
+name = "BCM4321"
+packages = ["broadcom-wl-dkms"]
+module = "wl"
+
+[chip."14e4:432b"]
+name = "BCM4322"
+packages = ["broadcom-wl-dkms"]
+module = "wl"
+
+[chip."14e4:4331"]
+name = "BCM4331"
+packages = ["broadcom-wl-dkms"]
+module = "wl"
+
+[chip."14e4:4353"]
+name = "BCM43224"
+packages = []          # brcmsmac (in kernel) connects; wl is faster
+alt_packages = ["broadcom-wl-dkms"]
+module = "brcmsmac"
+
+[chip."14e4:43a0"]
+name = "BCM4360"
+packages = ["broadcom-wl-dkms"]   # wl is the only driver
+module = "wl"
+
+[chip."14e4:43a3"]
+name = "BCM4350"
+packages = []
+module = "brcmfmac"
+nm_backend = "iwd"
+
+[chip."14e4:43ba"]
+name = "BCM43602"
+packages = []
+module = "brcmfmac"
+nm_backend = "iwd"
+modprobe = ["options brcmfmac feature_disable=0x82000"]
+
+[chip."14e4:43dc"]
+name = "BCM4355"
+packages = []
+module = "brcmfmac"
+nm_backend = "iwd"
+apple_firmware = true
+
+[chip."14e4:4464"]
+name = "BCM4364"
+packages = []
+module = "brcmfmac"
+nm_backend = "iwd"
+apple_firmware = true
+modprobe = ["options brcmfmac feature_disable=0x82000"]
+
+[chip."14e4:4488"]
+name = "BCM4377"
+packages = []
+module = "brcmfmac"
+nm_backend = "iwd"
+apple_firmware = true

@@ -1,0 +1,65 @@
+# Arch-on-Mac hardware profiles.
+# Platform is matched on DMI product_name (first matching family wins, top to bottom).
+# Wi-Fi is NOT chosen here; see wifi.toml (keyed by PCI id).
+
+[[family]]
+id = "t2-dgpu"                 # T2 models with an AMD dGPU; must stay above "t2"
+match = '^(MacBookPro15,[13]|MacBookPro16,[14])$'
+kernel = "t2"
+package_lists = ["t2"]
+initramfs_modules = ["amdgpu", "t2gmux", "apple-t2-bridge", "apple-t2-vhci-hcd"]
+cmdline = ["intel_iommu=on", "pm_async=off", "i915.enable_guc=3"]
+modprobe = ["options t2gmux boot_gpu=1"]
+modules_load = ["snd-apple-t2"]
+apple_firmware = true
+
+[[family]]
+id = "t2"
+match = '^(MacBookPro15,[1-4]|MacBookPro16,[1-4]|MacBookAir8,[12]|MacBookAir9,1|Macmini8,1|iMac20,[12]|iMacPro1,1|MacPro7,1)$'
+kernel = "t2"
+package_lists = ["t2"]
+initramfs_modules = ["apple-t2-bridge", "apple-t2-vhci-hcd"]
+cmdline = ["intel_iommu=on", "pm_async=off"]
+modules_load = ["snd-apple-t2"]
+apple_firmware = true          # Wi-Fi/BT firmware must come from macOS (seed/firmware or fetcher)
+
+[[family]]
+id = "imac19"                  # 2019 iMac: not T2, but Wi-Fi needs Apple firmware (methods 1-3 only)
+match = '^iMac19,[12]$'
+kernel = "stock"
+package_lists = ["legacy-mac"]
+apple_firmware = true
+
+[[family]]
+id = "touchbar-t1"             # 2016-2017 MBP: applespi keyboard, CS8409 audio, NVMe d3cold quirk
+match = '^(MacBookPro13,[1-3]|MacBookPro14,[1-3]|MacBook(8|9|10),1)$'
+kernel = "stock"
+package_lists = ["legacy-mac", "cs8409"]
+initramfs_modules = ["applespi", "spi_pxa2xx_platform", "intel_lpss_pci"]
+services = ["mbpfan.service"]
+modprobe = ["blacklist bdc_pci"]   # FaceTime HD: bdc_pci grabs the camera's PCI id; facetimehd must get it
+modules_load = ["facetimehd"]
+
+[[family]]
+id = "haswell-broadwell"       # 2013-2015: BCM4360 (wl) or BCM43602, FaceTime HD PCIe
+match = '^(MacBookPro11,[1-5]|MacBookPro12,1|MacBookAir[67],[12]|Macmini7,1|iMac1[4-7],[1-4]|MacPro6,1)$'
+kernel = "stock"
+package_lists = ["legacy-mac"]
+initramfs_modules = ["usbhid", "hid_apple", "xhci_pci"]
+services = ["mbpfan.service"]
+modprobe = ["blacklist bdc_pci"]   # FaceTime HD: bdc_pci grabs the camera's PCI id; facetimehd must get it
+modules_load = ["facetimehd"]
+
+[[family]]
+id = "legacy-x64"              # 2008-2012 64-bit EFI Macs
+match = '^(MacBook[3-7],[12]|MacBookAir[1-5],[12]|MacBookPro[3-9],[1-5]|MacBookPro10,[12]|Macmini[3-6],[12]|iMac([7-9]|1[0-3]),[1-3]|MacPro[3-5],1)$'
+kernel = "stock"
+package_lists = ["legacy-mac"]
+initramfs_modules = ["usbhid", "hid_apple"]
+services = ["mbpfan.service"]
+
+[[family]]
+id = "unknown-mac"             # any other Mac model
+match = '^(MacBook|MacBookAir|MacBookPro|Macmini|iMac|MacPro).*'
+kernel = "stock"
+package_lists = ["legacy-mac"]

@@ -1,8 +1,47 @@
-# Omarchy
+# OMACARCHY
 
-Omarchy is a beautiful, fun & agentic Linux distribution by DHH.
+OMACARCHY is a fork of Omarchy 4.5.0 for Intel Macs. It uses Omarchy’s configurator, partitioner, Btrfs system image, Limine bootloader and desktop. Its live kernel and installed hardware setup use the driver profiles from Arch-on-Mac.
 
-Read more at [omarchy.org](https://omarchy.org).
+The installer selects the Mac model from DMI and the Wi-Fi driver from the radio’s PCI ID. The T2 profiles use the KaiT2en bridge, keyboard, trackpad, audio, fan, Touch Bar and Touch ID packages. Earlier models get their own keyboard, cooling, FaceTime HD camera and Cirrus audio support. The image also carries Thunderbolt networking and Target Disk Mode, Broadcom Wi-Fi, Bluetooth, Intel and discrete graphics drivers, and APFS support. Apple-specific radio firmware can be recovered from a readable macOS volume before partitioning. An owner whose firmware is unavailable at install time can run the included `apple-bcm-firmware-fetcher` against their macOS installation.
+
+## Build the Intel Mac ISO
+
+Build on x86_64 Arch Linux as a regular user with sudo. The builder uses makepkg, pacman, Python 3.11 or newer, btrfs-progs, squashfs-tools, libarchive, xorriso, rsync, patch, mkinitcpio, kmod, bubblewrap, gcc, make and zstd. It needs space for the temporary extracted hardware packages and the roughly 7 GB output ISO. Set `TMPDIR` to select the build filesystem.
+
+```sh
+mac/build-image omarchy-4.5.0.iso arch-on-mac-2026.11.28-base-x86_64.iso \
+    esp-linux.zip OMACARCHY-4.5.0-x86_64.iso
+sha256sum -c OMACARCHY-4.5.0-x86_64.iso.sha256
+```
+
+The first input is the official Omarchy 4.5.0 x86_64 ISO. The second is the Arch-on-Mac hardware release with its adjacent SHA-256 file. The third is the matching EFI bootstrap built without saved Wi-Fi credentials. They supply the upstream system image, binary driver packages and early network tools. The builder builds the fork’s runtime from this checkout, builds the Mac Cirrus codec against the release kernel without network access, and includes both in the installation media. USB boot works offline. An Intel Mac selects `linux-hardened` at the EFI boot menu. [Omarchy source](https://github.com/omacom/omarchy/tree/v4.5.0) · [Omarchy ISO source](https://github.com/omacom/omarchy-iso/tree/d5136a697)
+
+## Boot over Thunderbolt or Wi-Fi
+
+Serve the ISO as a read-only NBD export on the boot server. Use the server address reachable from the Mac. For Wi-Fi fallback, pass both the Thunderbolt-side address and the LAN-side address to `mac/build-efi` and make the export reachable through both interfaces.
+
+```sh
+qemu-nbd --read-only --persistent --shared=8 --format=raw --export-name=archiso \
+    --bind=192.168.247.1 --port=10809 OMACARCHY-4.5.0-x86_64.iso
+```
+
+```sh
+mac/build-efi OMACARCHY-4.5.0-x86_64.iso 192.168.247.1 OMACARCHY-efi.zip
+```
+
+Extract the ZIP at the root of a blank FAT32 EFI boot volume. Hold Option at startup and choose **EFI Boot**. The bootstrap raises the Thunderbolt interface, requests DHCP on links with carrier, and offers a Wi-Fi network picker when a supported radio can scan. The network supplies the entire OMACARCHY ISO to Omarchy’s installer. Leave the boot server running until installation finishes.
+
+## Driver sources and tests
+
+The target hook lives in `install/hardware/apple/intel-mac.sh`. The model and PCI tables, driver selection and target configuration live in `install/hardware/apple/omacarchy/`. Package sources and patches live in `mac/pkgbuilds/`. KaiT2en’s individual driver packages come from the verified hardware mirror. Rebuild this fork when adopting a new Omarchy or kernel release. The upstream Omarchy update channel serves its own runtime package.
+
+The ISO integration test uses the upstream ISO test harness, a new virtual disk, Apple SMBIOS and a network restricted to a local SSH connection. It installs, boots the disk with the ISO detached, and checks the running kernel, the driver modules and the display manager.
+
+```sh
+git clone https://github.com/omacom/omarchy-iso.git /tmp/omacarchy-iso-tools
+git -C /tmp/omacarchy-iso-tools checkout d5136a697
+mac/test-install OMACARCHY-4.5.0-x86_64.iso /tmp/omacarchy-iso-tools /tmp/omacarchy-vm MacBookPro11,4
+```
 
 ## The Omarchy Manual
 

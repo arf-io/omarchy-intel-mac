@@ -1,0 +1,43 @@
+#!/usr/bin/python
+"""Select the discrete GPU at login, retaining every card for display outputs."""
+import re
+import sys
+from pathlib import Path
+
+
+def pci_address(card):
+    address = (card / "device").resolve().name
+    return address if re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", address) else None
+
+
+def discrete(card):
+    if not pci_address(card):
+        return False
+    try:
+        vendor = (card / "device/vendor").read_text().strip()
+        device = (card / "device/device").read_text().strip()
+    except OSError:
+        return False
+    # NVIDIA MCP79/MCP89 integrated chipsets appeared alongside discrete GPUs.
+    integrated = device.startswith(("0x086", "0x087", "0x08a", "0x08b"))
+    return vendor == "0x1002" or (vendor == "0x10de" and not integrated)
+
+
+def settings(drm):
+    cards = sorted(path for path in drm.glob("card*") if re.fullmatch(r"card[0-9]+", path.name))
+    primary = next((card for card in cards if discrete(card)), None)
+    if primary is None:
+        return {}
+    names = [primary.name] + [card.name for card in cards if card != primary and pci_address(card)]
+    return {"DRI_PRIME": "pci-" + re.sub(r"[:.]", "_", pci_address(primary)),
+            "AQ_DRM_DEVICES": ":".join("/dev/dri/" + name for name in names)}
+
+
+if __name__ == "__main__":
+    drm = Path("/sys/class/drm")
+    if len(sys.argv) == 3 and sys.argv[1] == "--udev":
+        if re.fullmatch(r"card[0-9]+", sys.argv[2]) and discrete(drm / sys.argv[2]):
+            print("ARCH_MAC_DISCRETE=1")
+    else:
+        for key, value in settings(drm).items():
+            print(f"{key}={value}")

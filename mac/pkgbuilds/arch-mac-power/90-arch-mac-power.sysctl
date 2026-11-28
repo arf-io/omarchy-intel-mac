@@ -1,0 +1,5 @@
+# Arch-on-Mac power defaults (package arch-mac-power).
+# The NMI watchdog wakes every core once a second for nothing a laptop needs.
+kernel.nmi_watchdog = 0
+# Write dirty pages back in larger, rarer batches (15 s instead of 5 s).
+vm.dirty_writeback_centisecs = 1500

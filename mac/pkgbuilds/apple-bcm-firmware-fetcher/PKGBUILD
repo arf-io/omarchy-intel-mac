@@ -1,0 +1,14 @@
+pkgname=apple-bcm-firmware-fetcher
+pkgver=1
+pkgrel=2
+pkgdesc='Extract Apple Broadcom Wi-Fi and Bluetooth firmware from macOS'
+arch=(any)
+url='https://wiki.t2linux.org/guides/wifi-bluetooth/'
+license=(MIT)
+depends=(bash python kmod util-linux tar coreutils gawk)
+source=(apple-bcm-firmware-fetcher LICENSE)
+sha256sums=(873f78849627293781c6eb7c7a36d9a621a340ce8aaba292023eefa6aa481ba6 6c903cc39c8e90a40258d8ade6ebad7d8fe92c42affd9ce6d479db9fc55be860)
+package() {
+  install -Dm755 "$srcdir/apple-bcm-firmware-fetcher" "$pkgdir/usr/bin/apple-bcm-firmware-fetcher"
+  install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

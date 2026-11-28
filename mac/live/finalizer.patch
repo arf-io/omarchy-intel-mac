@@ -1,0 +1,34 @@
+--- a/phases_impl.py
++++ b/phases_impl.py
+@@ -267,6 +267,12 @@
+ 
+ def prepare_live(ctx: InstallContext) -> None:
+     _stage_qualcomm_firmware()
++    # The Apple firmware belongs to this Mac. Stage it in RAM while macOS
++    # is still readable and copy it only into the installation on this run.
++    model_file = Path("/sys/class/dmi/id/product_name")
++    if model_file.exists() and re.match(r"(?:Mac|iMac)", model_file.read_text()):
++        if "apfs" in capture(["lsblk", "-nr", "-o", "FSTYPE"]).stdout.split():
++            subprocess.run(["/usr/share/omacarchy-fetch-apple-firmware"], check=False)
+     if ctx.is_protected:
+         info("› protected mode: skipping whole-disk cleanup")
+     else:
+@@ -2235,6 +2241,9 @@
+             mounted.add(str(target_dst))
+ 
+     _copy_firmware_stage_into_target(ctx)
++    apple_firmware = Path("/run/omacarchy-firmware/brcm")
++    if apple_firmware.is_dir():
++        shutil.copytree(apple_firmware, ctx.target / "usr/lib/firmware/brcm", dirs_exist_ok=True)
+ 
+     ctx.state["target_setup_prepared"] = True
+ 
+@@ -2418,6 +2427,8 @@
+ 
+     _mask_mkinitcpio_pacman_hooks(ctx, ctx.target, TARGET_DEFERRED_BOOT_HOOKS)
+     try:
++        # The received root image contains the upstream runtime.
++        _run_target_setup_command(ctx, ["/usr/bin/pacman", "-Sy", "--needed", "--noconfirm", "omarchy"])
+         _run_target_setup_command(ctx, cmd)
+     finally:
+         _unmask_mkinitcpio_pacman_hooks(ctx, ctx.target, TARGET_DEFERRED_BOOT_HOOKS)

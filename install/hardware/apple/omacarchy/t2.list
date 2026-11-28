@@ -1,0 +1,15 @@
+# KaiT2en DKMS and audio stack, plus the local Arch port of the bridge services.
+kait2en-modules-meta
+t2sep-dkms
+kait2en-audio-meta
+kait2en-apps-meta
+t2-cpu-control
+t2-dgpu-control
+t2-force-click
+t2-kbd-backlight
+t2-power-explorer
+t2-smc-control
+t2-fan-control
+t2-power-tune
+local:arch-mac-kait2en
+local:apple-bcm-firmware-fetcher

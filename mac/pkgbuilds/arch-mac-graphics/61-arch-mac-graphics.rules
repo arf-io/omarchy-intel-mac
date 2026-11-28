@@ -1,0 +1,5 @@
+ACTION!="add|change", GOTO="arch_mac_graphics_end"
+SUBSYSTEM!="drm", GOTO="arch_mac_graphics_end"
+KERNEL=="card[0-9]*", ENV{DEVTYPE}=="drm_minor", IMPORT{program}="/usr/lib/arch-mac/graphics-env --udev %k"
+ENV{ARCH_MAC_DISCRETE}=="1", TAG+="mutter-device-preferred-primary", ATTR{device/power/control}="on"
+LABEL="arch_mac_graphics_end"

@@ -1,0 +1,69 @@
+#!/bin/bash
+# Exercise Omarchy's answer-file install, then boot the installed disk alone.
+set -euo pipefail
+if (( $# < 3 || $# > 4 )); then
+  echo "Usage: $0 OMACARCHY.iso OMARCHY-ISO-CHECKOUT EMPTY-TEST-DIRECTORY [MAC-MODEL]" >&2
+  exit 2
+fi
+export OMARCHY_INTEGRATION_ISO=$(realpath "$1")
+harness=$(realpath "$2")/test/integration.d/base-test.sh
+work=$(realpath -m "$3")
+model=${4:-MacBookPro11,4}
+[[ ! -e $work ]] || { echo "Test directory already exists" >&2; exit 1; }
+mkdir -m700 -p "$work"
+export OMARCHY_INTEGRATION_NO_PREVIEW=true
+export OMARCHY_INTEGRATION_MEMORY=${OMARCHY_INTEGRATION_MEMORY:-5120}
+export OMARCHY_INTEGRATION_SSH_PORT=${OMARCHY_INTEGRATION_SSH_PORT:-22371}
+export OMARCHY_DISK_DRIVE_OPTS=discard=unmap
+source "$harness"
+BASE_DIR=$work
+RUN_DIR=$work/logs
+mkdir "$RUN_DIR"
+PIDFILE=$RUN_DIR/qemu.pid
+SSH_KEY=$work/key
+CIDATA_IMG=$work/cidata.img
+ACTIVE_OVMF=$work/vars.fd
+disk=$work/disk.qcow2
+NETDEV_EXTRA=',restrict=on'
+ssh-keygen -q -N '' -t ed25519 -f "$SSH_KEY"
+detect_packages
+build_cidata
+# The stock harness hardcodes its default kernel in the answer file. Supply
+# the kernel the actual configurator selects on an Intel Mac.
+sed -i 's/"kernels": \[ "linux-omarchy" \]/"kernels": [ "linux-hardened" ]/' "$work/cidata/user_configuration.json"
+mcopy -o -i "$CIDATA_IMG" "$work/cidata/user_configuration.json" ::/
+qemu-img create -f qcow2 "$disk" "${DISK_GB}G"
+cp "$OVMF_VARS_TEMPLATE" "$ACTIVE_OVMF"
+dmi="type=1,manufacturer=Apple Inc.,product=${model//,/,,},serial=ds=nocloud"
+start_vm "$disk" "$RUN_DIR/install-serial.log" -smbios "$dmi" \
+  -drive "file=$ISO,media=cdrom,if=none,format=raw,id=cdrom0" -device ide-cd,drive=cdrom0,bootindex=2 \
+  -drive "file=$CIDATA_IMG,format=raw,if=none,id=cidata" -device usb-storage,drive=cidata
+deadline=$((SECONDS + INSTALL_TIMEOUT))
+until ssh_guest true 2>/dev/null; do
+  if ssh_live_root "jq -e 'any(.phases[]; .status == \"failed\")' /run/omarchy-install/state.json" >/dev/null 2>&1; then
+    ssh_live_root 'cat /var/log/omarchy-install.log' >"$RUN_DIR/install.log"
+    tail -n 40 "$RUN_DIR/install.log" >&2
+    exit 1
+  fi
+  if ssh_live_root 'jq -e .finished_at /run/omarchy-install/state.json' >/dev/null 2>&1; then
+    press ret
+  fi
+  (( SECONDS < deadline )) || { echo "Installer timed out; see $RUN_DIR" >&2; exit 1; }
+  sleep 5
+done
+ssh_sudo 'cat /var/log/omarchy-install.log' > "$RUN_DIR/install.log"
+stop_vm
+start_vm "$disk" "$RUN_DIR/disk-only-serial.log" -smbios "$dmi"
+wait_for_ssh 240
+ssh_guest 'set -e
+  uname -r | grep -- "-hardened$"
+  cat /sys/class/dmi/id/product_name
+  pacman -Q omarchy | grep -F "4.5.0-3.1"
+  test "$(findmnt -n -o FSTYPE /)" = btrfs
+  for module in targetdm thunderbolt_net; do modinfo -F filename "$module"; done
+  case "$(cat /sys/class/dmi/id/product_name)" in
+    MacBookPro1[56],*) pacman -Q arch-mac-kait2en; modinfo -F filename apple-t2-bridge ;;
+    MacBookPro1[34],*) modinfo -F filename snd-hda-codec-cs8409 | grep -F /updates/dkms/ ;;
+    *) pacman -Q mbpfan; modinfo -F filename facetimehd ;;
+  esac
+  systemctl is-active display-manager.service'

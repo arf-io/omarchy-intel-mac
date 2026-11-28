@@ -1,0 +1,6 @@
+# Pre-T2 Macs: fan control, FaceTime HD PCIe camera, CS8409 audio, b43.
+aur:mbpfan
+aur:facetimehd-dkms
+aur:facetimehd-firmware
+local:b43-firmware
+b43-fwcutter

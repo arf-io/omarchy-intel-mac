@@ -1,0 +1,5 @@
+# Arch-on-Mac power defaults (package arch-mac-power).
+# SATA link power management: the drive's interface sleeps between requests (safe DIPM mode).
+ACTION=="add", SUBSYSTEM=="scsi_host", KERNEL=="host*", ATTR{link_power_management_policy}="med_power_with_dipm"
+# The power profile follows the charger: see /etc/arch-mac/power.conf.
+ACTION=="change", SUBSYSTEM=="power_supply", ATTR{type}=="Mains", RUN+="/usr/bin/systemctl start --no-block arch-mac-power-source.service"

@@ -1,0 +1,7 @@
+# Arch-on-Mac power defaults (package arch-mac-power).
+# Audio: let the HDA codec and its controller sleep after one second of silence.
+options snd_hda_intel power_save=1 power_save_controller=Y
+# Intel graphics: framebuffer compression on, and the HuC firmware loaded (hardware HEVC/VP9
+# encode on Skylake and later; ignored on older chips). Families that need full GuC
+# submission set i915.enable_guc on the kernel command line, which wins over this.
+options i915 enable_fbc=1 enable_guc=2

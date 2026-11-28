@@ -1,0 +1,61 @@
+--- a/t2-services/t2-touchid/daemon/main.rs
++++ b/t2-services/t2-touchid/daemon/main.rs
+@@ -196,38 +196,30 @@
+     }
+ }
+ 
+-/// Read the enrolled fingers for the configured uid, or search for the uid
+-/// that has some when none was configured or the configured one has none.
++/// Explicit nonzero UIDs are strict; zero is the deliberate legacy auto mode.
++fn identity_query_uids(configured: u32) -> std::ops::RangeInclusive<u32> {
++    if configured == 0 {
++        FIRST_MACOS_UID..=LAST_MACOS_UID
++    } else {
++        configured..=configured
++    }
++}
++
++/// Query only the configured identity, or the bounded explicit-auto candidates.
+ fn find_fingers(session: &mut Session, configured: u32) -> (u32, Vec<Identity>) {
+-    let read = |session: &mut Session, uid: u32| -> Vec<Identity> {
++    for uid in identity_query_uids(configured) {
+         match session.read_identities(uid) {
+-            Ok(found) => found.to_vec(),
++            Ok(found) if !found.is_empty() => {
++                log(&format!("macOS uid {uid} has {} enrolled finger(s)", found.len()));
++                return (uid, found.to_vec());
++            }
++            Ok(_) => {}
+             Err(error) => {
+                 log(&format!("could not read the identity inventory for uid {uid}: {error:#}"));
+-                Vec::new()
+-            }
+-        }
+-    };
+-    if configured != 0 {
+-        let found = read(session, configured);
+-        if !found.is_empty() {
+-            log(&format!("macOS uid {configured} has {} enrolled finger(s)", found.len()));
+-            return (configured, found);
+-        }
+-        log(&format!("macOS uid {configured} has no enrolled finger, looking for one that has"));
+-    }
+-    for uid in FIRST_MACOS_UID..=LAST_MACOS_UID {
+-        let found = read(session, uid);
+-        if !found.is_empty() {
+-            log(&format!("macOS uid {uid} has {} enrolled finger(s), using it", found.len()));
+-            return (uid, found);
+-        }
+-    }
+-    log(
+-        "no macOS user on this Mac has a finger enrolled, or the SEP is \
+-         still locked because no password has unlocked it since the T2 \
+-         last powered on; log into macOS once to fix that",
+-    );
++            }
++        }
++    }
++    log("the configured macOS identity is unavailable or its biometric keybag is locked");
+     (configured, Vec::new())
+ }
+ 

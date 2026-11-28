@@ -1,0 +1,67 @@
+# Arch integration for KaiT2en. Build all components in makechrootpkg.
+pkgname=arch-mac-kait2en
+pkgver=0.1.0.r1.g06795bc
+pkgrel=1
+arch=(x86_64)
+license=(GPL-3.0-or-later)
+url=https://github.com/kaiT2en/KaiT2en-Fedora
+pkgdesc="KaiT2en Arch port: bridge services, journal, Touch ID and Touch Bar"
+depends=(python systemd networkmanager iproute2 libinput fprintd acl adwaita-fonts)
+makedepends=(git cargo pkgconf)
+provides=(t2-services t2-services-common t2-journal t2-touchid kait2en-touchbar)
+conflicts=(t2-services t2-services-common t2-journal t2-touchid kait2en-touchbar tiny-dfr t2-touchbar)
+source=('kait2en::git+https://github.com/kaiT2en/KaiT2en-Fedora.git#commit=06795bcdc03bbcaf70069c9c8439198309d17879'
+        0001-strict-uid-tests.patch 0002-strict-uid-selection.patch 0003-touchbar-arch-font-paths.patch
+        stage_components.py audit_staging.py)
+options=(!lto !debug)
+backup=(etc/kait2en/touchbar.toml)
+prepare() {
+  cd kait2en
+  git apply "$srcdir"/*.patch
+}
+build() {
+  cd kait2en
+  for project in t2-services/t2-touchid t2-services/t2-journal apps/t2-touchbar; do
+    cargo build --locked --release --target-dir "$srcdir/target" --manifest-path "$project/Cargo.toml"
+  done
+}
+check() {
+  cd kait2en
+  for project in t2-services/t2-touchid t2-services/t2-journal apps/t2-touchbar; do
+    cargo test --locked --release --target-dir "$srcdir/target" --manifest-path "$project/Cargo.toml"
+  done
+}
+package() {
+  for component in common journal touchid; do
+    local stage="$srcdir/stage-$component"
+    rm -rf "$stage"
+    python "$srcdir/stage_components.py" --component "$component" --source "$srcdir/kait2en" --root "$stage" --target-dir "$srcdir/target"
+    python "$srcdir/audit_staging.py" --component "$component" --root "$stage"
+    cp -a "$stage/." "$pkgdir/"
+  done
+  for file in LICENSE LICENSING.md LICENSES/GPL-3.0-or-later.txt; do
+    install -Dm644 "$srcdir/kait2en/$file" "$pkgdir/usr/share/licenses/$pkgname/$file"
+  done
+  cd "$srcdir/kait2en/apps/t2-touchbar"
+  install -Dm0755 "$srcdir/target/release/kait2en-touchbar" "$pkgdir/usr/bin/kait2en-touchbar"
+  install -Dm0644 integration/systemd/user/kait2en-touchbar.service "$pkgdir/usr/lib/systemd/user/kait2en-touchbar.service"
+  install -Dm0644 integration/systemd/system/kait2en-touchbar-attach.service "$pkgdir/usr/lib/systemd/system/kait2en-touchbar-attach.service"
+  sed -i 's#/usr/local/bin/#/usr/bin/#g' "$pkgdir/usr/lib/systemd/user/kait2en-touchbar.service" "$pkgdir/usr/lib/systemd/system/kait2en-touchbar-attach.service"
+  install -Dm0644 integration/udev/99-zz-kait2en-touchbar.rules "$pkgdir/usr/lib/udev/rules.d/99-zz-kait2en-touchbar.rules"
+  # Arch: brltty's 90-brltty-uinput.rules adds an ACL with group::---, which makes
+  # GROUP=/MODE=0660 ineffective. Grant the group through an explicit ACL entry.
+  printf '%s\n' '' '# Arch: survive ACLs set by other packages (brltty) on uinput.' \
+    'SUBSYSTEM=="misc", KERNEL=="uinput", ACTION=="add|change", RUN+="/usr/bin/setfacl -m g:kait2en-touchbar:rw /dev/%k"' \
+    >> "$pkgdir/usr/lib/udev/rules.d/99-zz-kait2en-touchbar.rules"
+  install -Dm0644 config/touchbar.toml "$pkgdir/etc/kait2en/touchbar.toml"
+  install -dm0755 "$pkgdir/usr/lib/sysusers.d"
+  echo 'g kait2en-touchbar - -' > "$pkgdir/usr/lib/sysusers.d/kait2en-touchbar.conf"
+  install -Dm0644 THIRD-PARTY-NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.md"
+}
+sha256sums=('SKIP'
+  17591fbb6d00db0c632776a2f95b5e0e596b61bde8e876441a292975d4b736da
+  e42bc80c725233caf70302d3a3967a04bc64c36075948b27115b8019c548e583
+  d076c516494b3af0b40927e26db3d70483c433011264cb63b1d7f49fd823f399
+  20590a94d2ab458d4dcda4859c6ca6ea386a73d6d21c1a1ccbcffa445ffc5926
+  0b3b769ec24d63a63a7be71b86420c6c607458b3cafad088bb02c628b5cff71d
+)

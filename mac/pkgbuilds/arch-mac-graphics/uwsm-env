@@ -1,0 +1,5 @@
+# uwsm sources this before it starts the Wayland compositor.
+for arch_mac_gpu_var in $(/usr/lib/arch-mac/graphics-env); do
+    export "$arch_mac_gpu_var"
+done
+unset arch_mac_gpu_var

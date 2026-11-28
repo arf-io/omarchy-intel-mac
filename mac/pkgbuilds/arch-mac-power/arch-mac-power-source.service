@@ -1,0 +1,13 @@
+[Unit]
+Description=Arch-on-Mac: power profile for the current power source (charger or battery)
+# No After=/Wants= on power-profiles-daemon.service: that unit is ordered after
+# multi-user.target, which waits for this one, so ordering after it is a cycle that systemd
+# breaks by not starting the daemon (found by the Proxmox end-to-end run, 2026-11-25).
+# powerprofilesctl talks to it over D-Bus, and the bus starts the daemon on demand.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/arch-mac/power-source
+
+[Install]
+WantedBy=multi-user.target

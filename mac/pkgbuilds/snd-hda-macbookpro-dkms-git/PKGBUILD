@@ -1,0 +1,42 @@
+# Maintainer: Kye Hunter <kye(dot)evan(dot)hunter(at)gmail(dot)com>
+# Contributer: Lukas Innig <lukas(dot)innig(at)gmail(dot)com>
+
+pkgname=snd-hda-macbookpro-dkms-git
+pkgver=0.1.r84.g89b22ff
+pkgrel=2
+pkgdesc="Kernel driver for sound on Macs with Cirrus 8409 HDA chips"
+arch=(any)
+url="https://github.com/davidjo/snd_hda_macbookpro"
+license=('GPL-2.0-only')
+install='snd_hda_macbookpro.install'
+depends=(
+    'git'
+    'gcc'
+    'make'
+    'patch'
+    'wget'
+    'dkms'
+)
+makedepends=()
+_commit=89b22ff90b86468b186706861dd18663562defa7
+source=("snd-hda-89b22ff.tar.gz::https://codeload.github.com/davidjo/snd_hda_macbookpro/tar.gz/$_commit"
+        hda-7.3.6.tar.xz hda-7.2.15.tar.xz offline-build.patch linux-7.3-jack-table.patch)
+noextract=(hda-7.3.6.tar.xz hda-7.2.15.tar.xz)
+sha256sums=('da831e4616f69af02b09d0d938f9ea1bc26f2a0dd16010c6004cc512b0619110'
+            '23239ca582d0a36a3727aa570d9265784b27b5865b8b1bbe283229b68fe2f3ec'
+            '3572897159945336381365c214c7a429548355be253e8cc90f56424a67bd379a'
+            '009c81fc4dcfcc2e54c7a715f2d6200c258cb7f710ac69e87875227817d459fd'
+            'efa3e358478e30c9a424148d5a71efb9e992f2a3b892a46fef37ada5104f70b5')
+prepare() {
+    cd "$srcdir/snd_hda_macbookpro-$_commit"
+    patch --batch --fuzz=0 -p1 -i "$srcdir/offline-build.patch"
+    patch --batch --fuzz=0 -p1 -i "$srcdir/linux-7.3-jack-table.patch"
+}
+package() {
+    local mod="$pkgdir/usr/src/snd_hda_macbookpro-0.1"
+    cd "$srcdir/snd_hda_macbookpro-$_commit"
+    install -d "$mod"
+    cp -a Makefile dkms.conf makefiles patches patch_cirrus *.diff "$mod/"
+    install -m755 install.cirrus.driver{,.pre617}.sh "$mod/"
+    install -m644 "$srcdir"/hda-*.tar.xz "$mod/"
+}

@@ -1,0 +1,29 @@
+#!/bin/sh
+# Set the power profile for the current power source (called at boot and by udev on change).
+ON_AC=performance ON_BATTERY=balanced
+[ -r /etc/arch-mac/power.conf ] && . /etc/arch-mac/power.conf
+command -v powerprofilesctl >/dev/null 2>&1 || exit 0
+online=0 mains=0
+for s in /sys/class/power_supply/*; do
+  [ "$(cat "$s/type" 2>/dev/null)" = Mains ] || continue
+  mains=1; [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && online=1
+done
+# a desktop Mac has no battery and may expose no Mains supply at all: it is on AC
+[ "$mains" = 0 ] && ! ls /sys/class/power_supply/ 2>/dev/null | grep -q '^BAT' && online=1
+if [ "$online" = 1 ]; then want=$ON_AC; else want=$ON_BATTERY; fi
+case $want in
+  keep|'') exit 0 ;;
+  performance|balanced|power-saver) ;;
+  *) echo "arch-mac-power-source: unknown profile '$want' in /etc/arch-mac/power.conf" >&2; exit 0 ;;
+esac
+# The tool has to work at all (it is a Python program; the daemon is started over D-Bus by
+# this first call). If it does not, say so and leave the profile alone: this unit must never
+# show up as failed over a convenience.
+if ! now=$(powerprofilesctl get 2>&1); then
+  echo "arch-mac-power-source: powerprofilesctl does not work here, profile left alone: $now" | head -1 >&2
+  exit 0
+fi
+# not every machine offers every profile (performance needs a platform or cpufreq driver for it)
+powerprofilesctl list 2>/dev/null | grep -q "^[* ]*$want:" || want=balanced
+[ "$now" = "$want" ] || powerprofilesctl set "$want" || echo "arch-mac-power-source: could not set profile $want" >&2
+exit 0

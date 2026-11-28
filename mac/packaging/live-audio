@@ -1,0 +1,22 @@
+#!/bin/bash
+# Build the Apple CS8409 module in a disposable, networkless mount namespace.
+set -euo pipefail
+repo=$1
+archive=$2
+layer=$3
+work=$4
+kernel=$5
+mkdir -p "$work/headers" "$work/source"
+bsdtar -xf "$repo"/linux-hardened-headers-[0-9]*.pkg.tar.zst -C "$work/headers" usr/lib/modules
+bsdtar -xf "$archive" -C "$work/source" usr/src
+mkdir -p "$work/headers/usr/lib/modules/$kernel/updates"
+bwrap --unshare-net --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+  --bind "$work/source" /tmp/codec --bind "$work/headers/usr/lib/modules" /usr/lib/modules \
+  --chdir /tmp/codec/usr/src/snd_hda_macbookpro-0.1 bash -ec \
+  './install.cirrus.driver.sh -k "$1" --dkms; make -j4 KERNELRELEASE="$1"' _ "$kernel"
+module="$work/source/usr/src/snd_hda_macbookpro-0.1/build/hda/codecs/cirrus/snd-hda-codec-cs8409.ko"
+[[ $(modinfo -F vermagic "$module") == "$kernel "* ]]
+dest="$layer/usr/lib/modules/$kernel/updates/dkms"
+mkdir -p "$dest"
+zstd -q -f "$module" -o "$dest/snd-hda-codec-cs8409.ko.zst"
+depmod -b "$layer" -m /usr/lib/modules "$kernel"

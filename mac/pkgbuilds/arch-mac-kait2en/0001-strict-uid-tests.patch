@@ -1,0 +1,27 @@
+--- a/t2-services/t2-touchid/daemon/main.rs
++++ b/t2-services/t2-touchid/daemon/main.rs
+@@ -412,3 +412,24 @@
+     }
+     Ok(())
+ }
++
++#[cfg(test)]
++mod uid_selection_tests {
++    use super::identity_query_uids;
++
++    #[test]
++    fn explicit_uid_599_never_searches_other_users() {
++        assert_eq!(identity_query_uids(599).collect::<Vec<_>>(), vec![599]);
++    }
++
++    #[test]
++    fn explicit_legacy_uid_is_also_strict() {
++        assert_eq!(identity_query_uids(501).collect::<Vec<_>>(), vec![501]);
++    }
++
++    #[test]
++    fn explicit_auto_keeps_the_bounded_legacy_search() {
++        let candidates = identity_query_uids(0).collect::<Vec<_>>();
++        assert_eq!(candidates, (501..=520).collect::<Vec<_>>());
++    }
++}
