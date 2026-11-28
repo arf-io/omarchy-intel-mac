@@ -67,3 +67,14 @@ ssh_guest 'set -e
     *) pacman -Q mbpfan; modinfo -F filename facetimehd ;;
   esac
   systemctl is-active display-manager.service'
+ssh_sudo '
+  set -e
+  for module in targetdm thunderbolt_net apfs; do modprobe "$module"; done
+  case "$(cat /sys/class/dmi/id/product_name)" in
+    MacBookPro1[56],*) modprobe apple-t2-bridge ;;
+    MacBookPro1[34],*) modprobe snd_hda_codec_cs8409 ;;
+    *) modprobe facetimehd ;;
+  esac
+  pacman-key --list-keys >/dev/null
+  dkms status
+'
