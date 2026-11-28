@@ -173,6 +173,7 @@ def iso_command(stock, work, device):
     text = text.replace("set live_kernel=linux-omarchy", options + "\nset live_kernel=linux-omarchy")
     text = text.replace(" archisobasedir=arch archisosearchuuid=", " ${omacarchy_options} archisobasedir=arch archisosearchuuid=")
     grub.write_text(text.replace("linux-t2", "linux-hardened").replace('menuentry "Omarchy (x86_64,', 'menuentry "OMACARCHY (x86_64,'))
+    run("grub-script-check", grub)
     release = work / "release"
     release.write_text("OMACARCHY 4.5.0 x86_64\n")
     pvd = capture("xorriso", "-indev", stock, "-pvd_info")

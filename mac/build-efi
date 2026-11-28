@@ -30,6 +30,7 @@ linux /EFI/OMACARCHY/vmlinuz-linux-hardened \${omacarchy_options} archisobasedir
 initrd /EFI/OMACARCHY/initramfs-linux-hardened.img
 boot
 CFG
+grub-script-check grub.cfg
 grub-mkstandalone -O x86_64-efi --locales='' --fonts='' \
   -o EFI/BOOT/BOOTX64.EFI boot/grub/grub.cfg=grub.cfg
 bsdtar -caf "$output" EFI

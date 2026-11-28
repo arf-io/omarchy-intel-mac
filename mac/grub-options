@@ -7,7 +7,8 @@ root = Path(__file__).resolve().parents[1]
 with (root / "install/hardware/apple/omacarchy/models.toml").open("rb") as file:
     families = tomllib.load(file)["family"]
 print('set omacarchy_options=""')
-print('if insmod smbios && smbios --type 1 --get-string 5 --set omacarchy_model; then')
+print('insmod smbios')
+print('if smbios --type 1 --get-string 5 --set omacarchy_model; then')
 branch = "if"
 for family in families:
     if "cmdline" not in family:
