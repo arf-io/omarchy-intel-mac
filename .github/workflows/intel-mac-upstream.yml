@@ -1,0 +1,157 @@
+name: Intel Mac upstream
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: intel-mac-upstream
+  cancel-in-progress: false
+jobs:
+  discover:
+    if: github.repository == 'arf-io/omarchy-intel-mac'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      branch: ${{ steps.source.outputs.branch }}
+      head: ${{ steps.source.outputs.head }}
+      base: ${{ steps.source.outputs.base }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          upstream=omacom/omarchy
+          line=$(gh api "repos/$upstream" --jq .default_branch)
+          gh api --method POST "repos/$REPO/merge-upstream" -f branch="$line"
+          tip=$(gh api "repos/$upstream/commits/$line" --jq .sha)
+          base=$(gh api "repos/$REPO/commits/omacarchy" --jq .sha)
+          # Finish an already-open repair before starting another.
+          branch=$(gh api --paginate "repos/$REPO/pulls?base=omacarchy&state=open&per_page=100" |
+            jq -rs --arg repo "$REPO" 'add | map(select(.head.repo.full_name==$repo and (.head.ref|test("^sync/omarchy-[0-9a-f]{12}$")))) | sort_by(.number) | first.head.ref // empty')
+          if [[ -z $branch ]]; then
+            ahead=$(gh api "repos/$REPO/compare/$base...$tip" --jq .ahead_by)
+            if [[ $ahead == 0 ]]; then echo "Already at upstream $tip" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+            branch="sync/omarchy-${tip:0:12}"
+            if ! gh api "repos/$REPO/git/ref/heads/$branch" >/dev/null 2>&1; then
+              gh api --method POST "repos/$REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$tip"
+            fi
+          fi
+          head=$(gh api "repos/$REPO/git/ref/heads/$branch" --jq .object.sha)
+          printf 'branch=%s\nhead=%s\nbase=%s\n' "$branch" "$head" "$base" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: discover
+    if: needs.discover.outputs.head != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tree: ${{ steps.test.outputs.tree }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.discover.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: test
+        env:
+          HEAD_SHA: ${{ needs.discover.outputs.head }}
+        run: |
+          set -euo pipefail
+          git config user.name damienheiser
+          git config user.email dc@arf.io
+          if ! git merge --no-ff --no-commit "$HEAD_SHA"; then
+            echo '### Upstream merge conflicts' >> "$GITHUB_STEP_SUMMARY"
+            git diff --name-only --diff-filter=U | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tree=$(git write-tree)
+          # Both the stable installer and newer upstream layouts have Mac-specific tests.
+          if test -f test/shell.d/hardware-quirks-test.sh; then bash test/shell.d/hardware-quirks-test.sh; fi
+          python3 install/hardware/apple/omacarchy/hardware.py all-packages | grep -Fx targetdm-dkms
+          grep -F 'hardware/apple/intel-mac.sh' install/hardware/all.sh
+          bash -n mac/build-efi
+          bash -n mac/build-image
+          if ! command -v grub-script-check >/dev/null; then sudo apt-get -qq update && sudo apt-get -qq install grub-common; fi
+          mac/grub-options | grub-script-check
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+      - name: Build the installable Arch package on the tested merge
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/packages"
+          docker run --rm -v "$PWD:/input:ro" -v "$RUNNER_TEMP/packages:/output" archlinux:base-devel bash -euc '
+            pacman -Sy --noconfirm --needed git python
+            useradd -m builder
+            cp -a /input /home/builder/source
+            chown -R builder:builder /home/builder/source /output
+            su builder -c "cd /home/builder/source && mac/build-runtime /output"
+          '
+          cd "$RUNNER_TEMP/packages"
+          sha256sum -- *.pkg.tar.zst > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intel-mac-runtime
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+  request-repair:
+    needs: [discover, verify]
+    if: failure() && needs.verify.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.discover.outputs.head }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context=omacarchy/upstream-repair -f state=failure \
+            -f description='Upstream needs a repair. See the failed checks and conflicting paths.' \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+  release:
+    needs: [discover, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: intel-mac-runtime
+          path: packages
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.discover.outputs.base }}
+          HEAD_SHA: ${{ needs.discover.outputs.head }}
+          TREE: ${{ needs.verify.outputs.tree }}
+          BRANCH: ${{ needs.discover.outputs.branch }}
+        run: |
+          set -euo pipefail
+          cd packages
+          sha256sum -c SHA256SUMS
+          path="repos/$GITHUB_REPOSITORY"
+          # All ref updates are fast-forward-only. Never publish a different tree.
+          test "$(gh api "$path/git/ref/heads/$BRANCH" --jq .object.sha)" = "$HEAD_SHA"
+          test "$(gh api "$path/git/ref/heads/omacarchy" --jq .object.sha)" = "$BASE"
+          # GitHub already has the computed tree when the PR branch contains the
+          # tested resolution. Materialize a clean automatic merge tree on the server
+          # on a dedicated staging ref before advancing the distribution branch.
+          stage="verified/$BASE-$HEAD_SHA"
+          gh api "$path/git/ref/heads/$stage" >/dev/null 2>&1 ||
+            gh api --method POST "$path/git/refs" -f ref="refs/heads/$stage" -f sha="$BASE" >/dev/null
+          gh api --method POST "$path/merges" -f base="$stage" -f head="$HEAD_SHA" -f commit_message="Integrate upstream Omarchy ($BRANCH)" >/dev/null
+          commit=$(gh api "$path/git/ref/heads/$stage" --jq .object.sha)
+          test "$(gh api "$path/git/commits/$commit" --jq .tree.sha)" = "$TREE"
+          tag="intel-mac-${HEAD_SHA:0:12}"
+          # A draft survives a retry. Publish only after the tested commit lands.
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$commit" --draft \
+              --title "Intel Mac runtime ${HEAD_SHA:0:12}" --notes "Built from the verified Intel Mac integration of $BRANCH. Includes the Arch runtime package and its SHA-256 checksum."
+          fi
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber *.pkg.tar.zst SHA256SUMS
+          gh api --method PATCH "$path/git/refs/heads/omacarchy" -f sha="$commit" -F force=false >/dev/null
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false
