@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Select the live kernel parameters from the same DMI profiles as the target."""
+from pathlib import Path
+import tomllib
+
+root = Path(__file__).resolve().parents[1]
+with (root / "install/hardware/apple/omacarchy/models.toml").open("rb") as file:
+    families = tomllib.load(file)["family"]
+print('set omacarchy_options=""')
+print('if insmod smbios && smbios --type 1 --get-string 5 --set omacarchy_model; then')
+branch = "if"
+for family in families:
+    if "cmdline" not in family:
+        continue
+    args = family["cmdline"].copy()
+    for line in family.get("modprobe", []):
+        words = line.split()
+        if words[0] == "options":
+            args.extend(f"{words[1]}.{option}" for option in words[2:])
+    print(f'    {branch} regexp \'{family["match"]}\' "${{omacarchy_model}}"; then')
+    print(f'        set omacarchy_options="{" ".join(args)}"')
+    branch = "elif"
+print("    fi\nfi\nexport omacarchy_options")
