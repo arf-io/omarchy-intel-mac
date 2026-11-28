@@ -78,3 +78,11 @@ ssh_sudo '
   pacman-key --list-keys >/dev/null
   dkms status
 '
+if [[ $model == MacBookPro1[56],* ]]; then
+  ssh_guest 'set -e
+    for module in apple-t2-vhci-hcd snd-apple-t2 t2sep t2smc t2gmux t2touchbar_kbd; do
+      modinfo -F filename "$module"
+    done
+    systemctl is-enabled t2-fancontrol.service kait2en-t2-touchid.service kait2en-touchbar-attach.service
+    id -nG | grep -w kait2en-touchbar'
+fi
