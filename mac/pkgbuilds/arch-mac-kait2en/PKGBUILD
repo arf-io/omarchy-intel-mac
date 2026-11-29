@@ -1,18 +1,19 @@
 # Arch integration for KaiT2en. Build all components in makechrootpkg.
 pkgname=arch-mac-kait2en
 pkgver=0.1.0.r1.g06795bc
-pkgrel=1
+pkgrel=4
 arch=(x86_64)
 license=(GPL-3.0-or-later)
 url=https://github.com/kaiT2en/KaiT2en-Fedora
 pkgdesc="KaiT2en Arch port: bridge services, journal, Touch ID and Touch Bar"
-depends=(python systemd networkmanager iproute2 libinput fprintd acl adwaita-fonts)
+depends=(python systemd networkmanager iproute2 libinput fprintd acl adwaita-fonts libfido2 python-cryptography)
+optdepends=('python-dissect-apfs: software-encrypted APFS controls')
 makedepends=(git cargo pkgconf)
 provides=(t2-services t2-services-common t2-journal t2-touchid kait2en-touchbar)
 conflicts=(t2-services t2-services-common t2-journal t2-touchid kait2en-touchbar tiny-dfr t2-touchbar)
 source=('kait2en::git+https://github.com/kaiT2en/KaiT2en-Fedora.git#commit=06795bcdc03bbcaf70069c9c8439198309d17879'
         0001-strict-uid-tests.patch 0002-strict-uid-selection.patch 0003-touchbar-arch-font-paths.patch
-        stage_components.py audit_staging.py)
+        stage_components.py audit_staging.py kait2en-touchid-crypto 0004-touchid-crypto-command.patch test_crypto.py)
 options=(!lto !debug)
 backup=(etc/kait2en/touchbar.toml)
 prepare() {
@@ -26,6 +27,7 @@ build() {
   done
 }
 check() {
+  python "$srcdir/test_crypto.py"
   cd kait2en
   for project in t2-services/t2-touchid t2-services/t2-journal apps/t2-touchbar; do
     cargo test --locked --release --target-dir "$srcdir/target" --manifest-path "$project/Cargo.toml"
@@ -39,6 +41,7 @@ package() {
     python "$srcdir/audit_staging.py" --component "$component" --root "$stage"
     cp -a "$stage/." "$pkgdir/"
   done
+  install -m755 "$srcdir/kait2en-touchid-crypto" "$pkgdir/usr/bin/"
   for file in LICENSE LICENSING.md LICENSES/GPL-3.0-or-later.txt; do
     install -Dm644 "$srcdir/kait2en/$file" "$pkgdir/usr/share/licenses/$pkgname/$file"
   done
@@ -64,4 +67,7 @@ sha256sums=('SKIP'
   d076c516494b3af0b40927e26db3d70483c433011264cb63b1d7f49fd823f399
   20590a94d2ab458d4dcda4859c6ca6ea386a73d6d21c1a1ccbcffa445ffc5926
   0b3b769ec24d63a63a7be71b86420c6c607458b3cafad088bb02c628b5cff71d
+  44e354ee28a3159c013026a1fef5e1f175c772fb93fea07f7fd7aae29c7108b9
+  efb9224838dd942a2c1621e9420a177a01b6af1a141365f3232d0a124e8dec25
+  2115ff430b9520f41165b0164afac4604c544859b9671532864c5fa892147e9a
 )

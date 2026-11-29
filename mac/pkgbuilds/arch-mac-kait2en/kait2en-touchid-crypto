@@ -1,0 +1,377 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""KaiT2en companion for hardware-backed FIDO2 and read-only APFS controls."""
+import argparse
+import base64
+import contextlib
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import warnings
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+
+RP = "touchid.kait2en.local"
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def decode(text, size=None):
+    value = base64.b64decode(text, validate=True)
+    if not value or (size is not None and len(value) != size):
+        raise ValueError("unexpected encoded field length")
+    return value
+
+
+def command(tool, *args, data=None):
+    # PIN entry is handled by libfido2 on the controlling terminal.
+    return subprocess.run(["/usr/bin/" + tool, *args], input=data, stdout=subprocess.PIPE,
+                          check=True, timeout=90).stdout
+
+
+def token_info(device):
+    if not re.fullmatch(r"/dev/hidraw[0-9]+", device):
+        raise ValueError("select a local /dev/hidraw device")
+    info = command("fido2-token", "-I", device).decode()
+    for line in info.splitlines():
+        if line.startswith("extension strings:"):
+            return "hmac-secret" in line.partition(":")[2].strip().split(", ")
+    return False
+
+
+def status():
+    listing = command("fido2-token", "-L").decode().splitlines()
+    for row in listing:
+        device = row.partition(":")[0]
+        print(f"{device} hmac-secret={'yes' if token_info(device) else 'no'}")
+    if not listing:
+        print("No external FIDO2 authenticator detected.")
+    result = subprocess.run(["systemctl", "is-active", "kait2en-t2-touchid.service"],
+                            capture_output=True, text=True, timeout=5)
+    print("KaiT2en fingerprint service:", result.stdout.strip() or "unknown")
+    print("T2 AKS device:", "present" if Path("/dev/t2-aks").is_char_device() else "unavailable")
+    print("T2 SEP test transport (/dev/t2sep):",
+          "present" if Path("/dev/t2sep").is_char_device() else "absent")
+
+
+def publish(path, record):
+    # Fully serialize and flush before publishing, without replacing prior records.
+    with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(json.dumps(record).encode())
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def record(path, kind):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                or meta.st_mode & 0o077):
+            raise ValueError("expected a private record owned by the caller")
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("oversized record")
+    obj = json.loads(raw)
+    if not isinstance(obj, dict) or obj.get("type") != kind or obj.get("version") != 1:
+        raise ValueError("unrecognized record")
+    return obj
+
+
+def challenge():
+    return b64(secrets.token_bytes(32))
+
+
+def lines(*parts):
+    return ("\n".join(parts) + "\n").encode("ascii")
+
+
+def check_prefix(reply, nonce):
+    if reply[:2] != [nonce, RP]:
+        raise ValueError("unexpected challenge or relying party")
+
+
+def enroll(args):
+    if os.path.lexists(args.profile):
+        raise ValueError("profile already exists")
+    nonce = challenge()
+    made = command("fido2-cred", "-M", "-h", "-v", args.device, "es256",
+                   data=lines(nonce, RP, "KaiT2en", challenge()))
+    check_prefix(made.decode("ascii").splitlines(), nonce)
+    credential = command("fido2-cred", "-V", "-h", "-v", data=made)
+    identifier, pem = credential.decode("ascii").split("\n", 1)
+    decode(identifier)
+    profile = {"version": 1, "type": "credential", "id": identifier, "key": pem,
+               "salt": challenge()}
+    publish(args.profile, profile)
+    print("Verified the new ES256 credential and saved its public profile.")
+
+
+def derive(args, profile, salt):
+    nonce = challenge()
+    decode(profile["id"])
+    decode(salt, 32)
+    verification = ["-v"] if args.verification == "pin" else ["-t", "uv=true"]
+    reply = command("fido2-assert", "-G", "-h", "-p", *verification, args.device,
+                    data=lines(nonce, RP, profile["id"], salt)).decode("ascii").splitlines()
+    check_prefix(reply, nonce)
+    if len(reply) != 5:
+        raise ValueError("incomplete hmac-secret assertion")
+    with tempfile.NamedTemporaryFile() as pub:
+        pub.write(profile["key"].encode("ascii"))
+        pub.flush()
+        command("fido2-assert", "-V", "-h", "-p", "-v", pub.name, "es256",
+                data=lines(*reply[:4]))
+    return decode(reply[4], 32)
+
+
+@contextlib.contextmanager
+def volume_at(path, index):
+    try:
+        from dissect.apfs import APFS
+        from dissect.apfs.exception import Error as APFSError
+    except ImportError:
+        raise ValueError("APFS commands require dissect.apfs 1.1") from None
+    try:
+        with path.open("rb") as disk:
+            matches = [vol for vol in APFS(disk).volumes if vol.index == index]
+            if len(matches) != 1 or not matches[0].is_encrypted:
+                raise ValueError("select an encrypted volume by its filesystem index")
+            volume = matches[0]
+            try:
+                if volume.container.keybag is None or volume.keybag is None:
+                    raise ValueError("APFS reader found no on-disk volume keybag")
+            except APFSError:
+                raise ValueError("Software APFS reader could not decode the on-disk keybag for this volume") from None
+            yield volume
+    except APFSError:
+        raise ValueError("APFS reader could not open the volume or file") from None
+
+
+def aad(volume):
+    return b"KaiT2en/APFS/password/v1\0" + volume.uuid.bytes
+
+
+def unlock(volume, password):
+    volume.unlock(password)
+    next(iter(volume.root.iterdir()), None)  # require an actual catalog read
+
+
+def volume_password():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        with open("/dev/tty", "w") as tty:
+            return getpass.getpass("APFS volume password: ", stream=tty)
+
+
+def file_hash(volume, path):
+    node = volume.get(path)
+    if not node.is_file():
+        raise ValueError("select a regular file on the volume")
+    with node.open() as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def apfs(args, profile):
+    with volume_at(args.container, args.volume) as volume:
+        if args.action == "apfs-bind":
+            if os.path.lexists(args.binding):
+                raise ValueError("binding already exists")
+            password = volume_password()
+            unlock(volume, password)
+            salt = challenge()  # independent from the public hash control
+            nonce = secrets.token_bytes(12)
+            key = derive(args, profile, salt)
+            ciphertext = AESGCM(key).encrypt(nonce, password.encode(), aad(volume))
+            publish(args.binding, {"version": 1, "type": "apfs", "volume": str(volume.uuid),
+                                   "salt": salt, "nonce": b64(nonce), "ciphertext": b64(ciphertext)})
+            print("Verified catalog access and saved the token-protected APFS password.")
+            return
+        binding = record(args.binding, "apfs")
+        if binding["volume"] != str(volume.uuid):
+            raise ValueError("binding belongs to a different APFS volume")
+        key = derive(args, profile, binding["salt"])
+        password = AESGCM(key).decrypt(decode(binding["nonce"], 12),
+                                       decode(binding["ciphertext"]), aad(volume))
+        unlock(volume, password.decode())
+        print("Decrypted file SHA-256:", file_hash(volume, args.file))
+
+
+def active_bag_handle():
+    state = Path("/run/t2-touchid/keybag.env")
+    try:
+        values = re.findall(r"^T2_KEYBAG_HANDLE=(-?[0-9]+)$", state.read_text(), re.M)
+    except FileNotFoundError:
+        values = []
+    if len(values) != 1:
+        raise ValueError("supply --bag-handle for the active bag, or load the bag to publish keybag.env")
+    return int(values[0])
+
+
+def touchid_hash(args):
+    blob = args.vectors / "h.blob"
+    peer = args.vectors / "peer.pub"
+    sep_options = (args.sepctl, args.device, args.client_id, args.bag_handle, args.acm_context)
+    use_sep = any(value is not None for value in sep_options)
+    if args.ecdh2 and use_sep:
+        raise ValueError("--ecdh2 and sepctl transport options select different backends")
+    helper = args.ecdh2 or (shutil.which("ecdh2") if not use_sep else None)
+    expected = None
+    if helper:
+        argv = [helper, "derive", blob, peer]
+        pattern = rb"^derive-ok pid=[0-9]+ ss_sha256=([0-9a-fA-F]{64})$"
+        print("Touch the sensor when prompted by the key-agreement helper.", file=sys.stderr)
+    else:
+        device = args.device or Path("/dev/t2sep")
+        bag = args.bag_handle if args.bag_handle is not None else active_bag_handle()
+        context = args.acm_context or Path("/run/t2-touchid/acm-context")
+        expected = (args.vectors / "commitment.txt").read_bytes().strip().lower()
+        if not re.fullmatch(rb"[0-9a-f]{64}", expected):
+            raise ValueError("commitment.txt must contain one SHA-256 digest")
+        helper = args.sepctl or shutil.which("sepctl") or "/usr/lib/t2sep-early/sepctl"
+        client = args.client_id if args.client_id is not None else 1
+        argv = [helper, "derive", device, str(client), str(bag), context,
+                blob, peer, expected.decode("ascii")]
+        pattern = rb"^sha256=([0-9a-fA-F]{64})$"
+
+    result = subprocess.run(argv, stdout=subprocess.PIPE, check=False)
+    if result.returncode:
+        raise ValueError(f"{Path(helper).name} derive exited with status {result.returncode}")
+    digests = re.findall(pattern, result.stdout, re.M)
+    if len(digests) != 1:
+        raise ValueError("derive returned no unambiguous SHA-256")
+    digest = digests[0].lower()
+    if expected is not None and digest != expected:
+        raise ValueError("derived SHA-256 differs from the reference commitment")
+    print(digest.decode("ascii"))
+
+
+def discovery_helper(args):
+    for root in (Path("/opt/t2-touchid-discovery"), Path("/opt/t2-touchid")):
+        interpreter = root / ".venv/bin/python"
+        if args.action == "bridge-port":
+            helper = root / "src/discover-biometric-port.py"
+            options = ["--auto-network"]
+        elif args.action == "inspect-keybag":
+            helper = root / "src/t2-touchid-crypto.py"
+            options = ["inspect-keybag", args.keybag]
+            if args.compare:
+                options.extend(["--compare", args.compare])
+        else:
+            helper = root / "src/t2-touchid-crypto.py"
+            options = [args.action.removeprefix("sep-"), *args.inputs]
+        if interpreter.is_file() and helper.is_file():
+            os.execv(interpreter, [str(interpreter), "-I", str(helper), *options])
+    raise ValueError("Install the t2-touchid-linux discovery tools first")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="t2-touchid crypto", description=__doc__)
+    subs = parser.add_subparsers(dest="action", required=True)
+    subs.add_parser("status", help="inspect CTAP capabilities and the KaiT2en service")
+    derive_hash = subs.add_parser("hash", help="derive SHA-256 using the built-in Touch ID key")
+    derive_hash.add_argument("--vectors", type=Path,
+                             default=Path("/shared/MacOS-Discovery/arf-touchid-re/vectors"),
+                             help="directory containing h.blob, peer.pub and the sepctl test commitment")
+    backend = derive_hash.add_mutually_exclusive_group()
+    backend.add_argument("--ecdh2", metavar="EXE", help="touch-authorized ecdh2 derive helper")
+    backend.add_argument("--sepctl", metavar="EXE", help="SEP transport client")
+    derive_hash.add_argument("--device", type=Path, help="sepctl device (default /dev/t2sep)")
+    derive_hash.add_argument("--client-id", type=int, help="AKS client ID (test launcher default 1)")
+    derive_hash.add_argument("--bag-handle", type=int, help="active bag (default from keybag.env)")
+    derive_hash.add_argument("--acm-context", type=Path, help="live biometric context file (default /run/t2-touchid/acm-context)")
+    direct = subs.add_parser("apfs-unlock", help="open an encrypted APFS volume with its password")
+    direct.add_argument("container", type=Path)
+    direct.add_argument("--volume", required=True, type=int)
+    direct.add_argument("--file", help="hash a file after unlock")
+    inspect = subs.add_parser("inspect-keybag", help="inspect an exported account user.kb")
+    inspect.add_argument("keybag")
+    inspect.add_argument("--compare", metavar="SECOND_COPY")
+    subs.add_parser("bridge-port", help="discover BiometricKit on the internal Apple USB link")
+    for name, inputs in [("sep-prepare-ecdh", ("WRAPPED_KEY", "NEW_DIRECTORY")),
+                         ("sep-verify-signature", ("MESSAGE", "PUBLIC_POINT", "SIGNATURE"))]:
+        sub = subs.add_parser(name, help="run the offline SEP cryptographic control")
+        sub.add_argument("inputs", nargs=len(inputs), metavar="FILE",
+                         help=" ".join(inputs))
+    for action, desc in [
+        ("enroll", "create a new hmac-secret credential on an external authenticator"),
+        ("fido2-hash", "verify an external authenticator assertion and hash its hmac-secret"),
+        ("apfs-bind", "protect an existing software APFS volume password with the token"),
+        ("apfs-read", "use the token to open a bound APFS volume and hash a file"),
+    ]:
+        sub = subs.add_parser(action, help=desc)
+        sub.add_argument("profile", type=Path)
+        sub.add_argument("--device", required=True)
+        if action != "enroll":
+            sub.add_argument("--verification", choices=("pin", "builtin"), default="pin")
+        if action.startswith("apfs-"):
+            sub.add_argument("binding", type=Path)
+            sub.add_argument("container", type=Path)
+            sub.add_argument("--volume", type=int, required=True)
+        if action == "apfs-read":
+            sub.add_argument("file")
+    args = parser.parse_args()
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    if args.action == "status":
+        status()
+        return
+    if args.action == "apfs-unlock":
+        with volume_at(args.container, args.volume) as volume:
+            unlock(volume, volume_password())
+            print("APFS catalog is readable.")
+            if args.file:
+                print("Decrypted file SHA-256:", file_hash(volume, args.file))
+        return
+    if args.action == "hash":
+        try:
+            touchid_hash(args)
+        except OSError as exc:
+            raise ValueError(str(exc)) from None
+        return
+    if args.action.startswith("sep-") or args.action in ("bridge-port", "inspect-keybag"):
+        discovery_helper(args)
+    if not token_info(args.device):
+        raise ValueError("selected authenticator does not advertise hmac-secret")
+    if args.action == "enroll":
+        enroll(args)
+    else:
+        profile = record(args.profile, "credential")
+        if args.action == "fido2-hash":
+            digest = hashlib.sha256(derive(args, profile, profile["salt"])).hexdigest()
+            print("FIDO2 hmac-secret SHA-256 commitment:", digest)
+        else:
+            apfs(args, profile)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except ValueError as exc:
+        sys.exit(f"Operation failed: {exc}")
+    except (OSError, KeyError, TypeError, EOFError, InvalidTag, getpass.GetPassWarning,
+            subprocess.SubprocessError) as exc:
+        # Library exceptions can contain command arguments or disk metadata.
+        sys.exit(f"Operation failed ({type(exc).__name__}).")

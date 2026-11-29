@@ -1,0 +1,17 @@
+--- a/t2-services/t2-touchid/daemon/main.rs
++++ b/t2-services/t2-touchid/daemon/main.rs
+@@ -65,6 +65,14 @@
+ 
+ 
+ fn main() -> Result<()> {
++    // Crypto controls run in the caller's session, before any sensor setup.
++    let mut args = std::env::args_os().skip(1);
++    if args.next().as_deref() == Some(std::ffi::OsStr::new("crypto")) {
++        use std::os::unix::process::CommandExt;
++        let error = std::process::Command::new("/usr/bin/kait2en-touchid-crypto")
++            .args(args).exec();
++        return Err(error.into());
++    }
+     let config = config()?;
+     let mut session: Option<Session> = None;
+     let mut identities: Vec<Identity> = Vec::new();
