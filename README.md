@@ -18,22 +18,42 @@ The first input is the official Omarchy 4.5.0 x86_64 ISO. The second is the Arch
 
 ## Boot over Thunderbolt or Wi-Fi
 
-Serve the ISO as a read-only NBD export on the boot server. Use the server address reachable from the Mac. For Wi-Fi fallback, pass both the Thunderbolt-side address and the LAN-side address to `mac/build-efi` and make the export reachable through both interfaces.
+Serve the same OMACARCHY ISO you use to build the EFI archive. The bootstrap uses a read-only NBD export named `archiso` on TCP port 10809. For Wi-Fi fallback, run another instance of `mac/serve-iso` on the server's reachable LAN address and pass both addresses, separated by a comma, to `mac/build-efi`. Restrict NBD access to the installation networks.
 
-```sh
-qemu-nbd --read-only --persistent --shared=8 --format=raw --export-name=archiso \
-    --bind=192.168.247.1 --port=10809 OMACARCHY-4.5.0-x86_64.iso
+### Start a direct Thunderbolt boot server
+
+On a Linux host with NetworkManager, install Python and the commands `dnsmasq`, `qemu-nbd` and `nbdinfo`. Connect the Macs with a Thunderbolt data cable. The examples use an otherwise unused `192.168.248.0/24` subnet. The setup script creates two NetworkManager profiles. The dummy profile holds the server address while the target is still in Target Disk Mode. The Thunderbolt profile supplies DHCP when the live installer starts its Thunderbolt network interface.
+
+```bash
+sudo mac/setup-thunderbolt-boot 192.168.248.1
+mac/serve-iso OMACARCHY-4.5.0-x86_64.iso 192.168.248.1
 ```
 
-```sh
-mac/build-efi OMACARCHY-4.5.0-x86_64.iso 192.168.247.1 OMACARCHY-efi.zip
+Leave the foreground server running until installation finishes. From another terminal, use `nbdinfo nbd://192.168.248.1:10809/archiso` to check that it exports the expected ISO size and reports `is_read_only: true`. If the Mac waits for the ISO, check `nmcli device status` for the Thunderbolt interface on the server. Activate the profile with `sudo nmcli connection up omacarchy-boot-thunderbolt` if the interface is present and the profile is inactive. Once installation is complete, stop the server with Ctrl+C and delete the two profiles with `sudo nmcli connection delete omacarchy-boot-thunderbolt omacarchy-boot-address`.
+
+### Prepare the Mac’s internal disk from Linux
+
+This procedure erases the target disk’s partition layout, including macOS and local recovery if present. Back up anything you need, including Apple Wi-Fi firmware, before erasing. On a T2 Mac, set Secure Boot to **No Security** from macOS Recovery before erasing. If you plan to use an external EFI volume, also allow booting from external media. [Apple Startup Security Utility](https://support.apple.com/guide/mac-help/use-macos-recovery-on-an-intel-based-mac-mchl338cf9a8/mac)
+
+Install `targetdm-dkms` and the headers for the running host kernel. Turn on the Intel Mac while holding **T**, then connect it over Thunderbolt. Identify the whole disk by its size and the attached device. If the driver is already loaded read-only, unmount its volumes and unload it before loading it with write access. [Apple Intel Mac boot modes](https://support.apple.com/guide/security-pdf/boot-modes-sec7703b1423/web)
+
+```bash
+sudo modprobe targetdm writable=1
+lsblk -o PATH,SIZE,RO,TYPE,MOUNTPOINTS
+mac/build-efi OMACARCHY-4.5.0-x86_64.iso 192.168.248.1 OMACARCHY-efi.zip
+sudo mac/prepare-target-disk --erase /dev/tdm-1-1.0 OMACARCHY-efi.zip
+sudo modprobe -r targetdm
 ```
 
-Extract the ZIP at the root of a blank FAT32 EFI boot volume. Hold Option at startup and choose **EFI Boot**. The bootstrap raises the Thunderbolt interface, requests DHCP on links with carrier, and offers a Wi-Fi network picker when a supported radio can scan. The network supplies the entire OMACARCHY ISO to Omarchy’s installer. Leave the boot server running until installation finishes.
+Replace `/dev/tdm-1-1.0` with the device shown on your host. The writer needs Python, util-linux, udev and dosfstools. It validates the EFI archive, creates a fresh GPT with one 1 GiB FAT32 EFI System Partition, and leaves the rest of the disk available for installation. It checks the partition table and filesystem, then reads back the three EFI files. The erase removes old filesystem signatures and does not securely overwrite the drive.
+
+Shut down the Mac to exit Target Disk Mode. Keep the cable connected, power on while holding **Option**, and select **EFI Boot**. The bootstrap requests DHCP over Thunderbolt or Ethernet and offers a Wi-Fi picker when a supported radio can scan. Once the installer is running from the NBD export, use the whole-disk install option for the Mac's internal disk. For a removable bootstrap instead, extract the same ZIP to the root of a blank FAT32 EFI boot volume.
 
 ## Driver sources and tests
 
 The target hook lives in `install/hardware/apple/intel-mac.sh`. The model and PCI tables, driver selection and target configuration live in `install/hardware/apple/omacarchy/`. Package sources and patches live in `mac/pkgbuilds/`. KaiT2en’s individual driver packages come from the verified hardware mirror. Rebuild this fork when adopting a new Omarchy or kernel release. The upstream Omarchy update channel serves its own runtime package.
+
+The Target Disk Mode host package `targetdm-dkms 1.1-1` comes from driver commit `3690068`. To release a driver update, update the driver's README and DKMS version in the source repository, then copy the committed sources into the matching package recipes. Set `pkgver` to the new DKMS version, reset `pkgrel` to 1, refresh the checksums, and build with `makepkg`. Verify the package builds its module against the running host kernel and check a read-back after unmounting and reattaching a target. The ISO picks up the packaged driver on the next build with a refreshed Arch-on-Mac hardware release. [Driver source and README](https://github.com/arf-io/target-disk-mode/tree/36900686fbbbbef7776e6813f13d6975e6b11546) · [Omarchy package recipe](https://github.com/arf-io/omarchy-intel-mac-pkgs/tree/omacarchy/pkgbuilds/targetdm-dkms)
 
 The ISO integration test uses the upstream ISO test harness, a new virtual disk, Apple SMBIOS and a network restricted to a local SSH connection. It installs, boots the disk with the ISO detached, and checks the running kernel, the driver modules and the display manager.
 

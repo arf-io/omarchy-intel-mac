@@ -1,0 +1,11 @@
+#!/bin/bash
+# Serve a matching OMACARCHY ISO on an already configured boot-server IPv4 address.
+set -euo pipefail
+if (( $# != 2 )); then
+  echo "Usage: $0 OMACARCHY.iso SERVER_IP" >&2
+  exit 2
+fi
+iso=$(realpath -e "$1")
+[[ -f $iso && -r $iso ]] || { echo "Cannot read ISO: $iso" >&2; exit 1; }
+exec qemu-nbd --read-only --persistent --shared=8 --format=raw --export-name=archiso \
+  --bind="$2" --port=10809 "$iso"

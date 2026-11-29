@@ -1,0 +1,123 @@
+#!/bin/bash
+# Replace a Thunderbolt Target Disk Mode disk with an OMACARCHY network boot ESP.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+if (( $# != 3 )) || [[ $1 != "--erase" ]]; then
+  echo "Usage: sudo $0 --erase /dev/tdm-DEVICE OMACARCHY-efi.zip" >&2
+  exit 2
+fi
+(( EUID == 0 )) || die "Run as root with sudo."
+disk=$2
+archive=$3
+name=${disk#/dev/}
+[[ $disk == /dev/tdm-* && $name != */* && -b $disk && ! -L $disk ]] ||
+  die "Specify the whole /dev/tdm-* block device."
+sysfs=$(realpath -e "/sys/class/block/$name")
+service=${sysfs%/block/"$name"}
+[[ $service != "$sysfs" && -L $service/driver &&
+  $(readlink -f "$service/driver") == /sys/bus/thunderbolt/drivers/targetdm ]] ||
+  die "$disk is not a whole disk bound to the Thunderbolt targetdm driver."
+
+for tool in python lsblk wipefs sfdisk udevadm mkfs.fat fsck.fat mount umount cmp blockdev; do
+  command -v "$tool" >/dev/null || die "Missing required tool: $tool"
+done
+
+work=$(mktemp -d)
+mountpoint=$work/esp
+mkdir "$mountpoint" "$work/files"
+mounted=0
+cleanup() {
+  if (( mounted )) && ! umount "$mountpoint"; then
+    printf 'Could not unmount %s. Unmount it before disconnecting.\n' "$mountpoint" >&2
+    return 1
+  fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Extract only the three expected regular payloads before issuing any disk writes.
+python - "$archive" "$work/files" <<'PY'
+from pathlib import Path
+import shutil
+import stat
+import sys
+import zipfile
+
+paths = {
+    "EFI/BOOT/BOOTX64.EFI",
+    "EFI/OMACARCHY/vmlinuz-linux-hardened",
+    "EFI/OMACARCHY/initramfs-linux-hardened.img",
+}
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    files = [info for info in archive.infolist() if not info.is_dir()]
+    if len(files) != len(paths) or {info.filename for info in files} != paths:
+        sys.exit("Expected the three EFI payloads produced by mac/build-efi.")
+    if sum(info.file_size for info in files) >= 1000 * 1024**2:
+        sys.exit("EFI payloads are too large for the 1 GiB partition.")
+    for info in files:
+        kind = stat.S_IFMT(info.external_attr >> 16)
+        if not info.file_size or kind not in (0, stat.S_IFREG):
+            sys.exit(f"Invalid EFI payload: {info.filename}")
+        dst = Path(sys.argv[2], info.filename)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(info) as source, dst.open("wb") as output:
+            shutil.copyfileobj(source, output)
+PY
+
+udevadm settle
+[[ $(blockdev --getro "$disk") == 0 ]] ||
+  die "$disk is read-only. Load targetdm with writable=1 and try again."
+bytes=$(blockdev --getsize64 "$disk")
+(( bytes >= 2 * 1024**3 )) || die "$disk is too small."
+mounts=$(lsblk -nr -o MOUNTPOINTS "$disk")
+[[ -z $mounts ]] || die "$disk has mounted filesystems or active swap."
+layout=$(lsblk -nrpo NAME,TYPE "$disk")
+mapfile -t partitions < <(awk '$2 == "part" {print $1}' <<< "$layout")
+shopt -s nullglob
+for device in "$disk" "${partitions[@]}"; do
+  holders=(/sys/class/block/"${device##*/}"/holders/*)
+  (( ${#holders[@]} == 0 )) || die "$device is in use by another block device."
+done
+
+printf 'Erasing the partition layout on %s (%s).\n' "$disk" "$(lsblk -dn -o SIZE "$disk")"
+for partition in "${partitions[@]}"; do
+  wipefs --lock=yes --all "$partition"
+done
+wipefs --lock=yes --all "$disk"
+sfdisk --lock=yes --wipe always --wipe-partitions always "$disk" <<'GPT'
+label: gpt
+
+size=1GiB, type=uefi, name="OMACARCHY EFI"
+GPT
+udevadm settle
+esp=${disk}p1
+[[ -b $esp && $(lsblk -dn -o PKNAME "$esp") == "$name" ]] ||
+  die "The new EFI partition did not appear on $disk."
+
+mkfs.fat -F 32 -n OMACARCHY "$esp"
+mount -t vfat -o nosuid,nodev,noexec "$esp" "$mountpoint"
+mounted=1
+cp -R -- "$work/files/EFI" "$mountpoint/"
+sync -f "$mountpoint"
+umount "$mountpoint"
+mounted=0
+blockdev --flushbufs "$esp"
+sfdisk --verify "$disk"
+fsck.fat -n "$esp"
+
+mount -t vfat -o ro,nosuid,nodev,noexec "$esp" "$mountpoint"
+mounted=1
+for file in "$work"/files/EFI/*/*; do
+  cmp -- "$file" "$mountpoint/${file#"$work/files/"}"
+done
+umount "$mountpoint"
+mounted=0
+printf 'Verified %s. Shut down the target Mac, then hold Option at startup and select EFI Boot.\n' "$esp"
