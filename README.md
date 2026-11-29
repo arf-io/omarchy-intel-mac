@@ -31,6 +31,8 @@ mac/serve-iso OMACARCHY-4.5.0-x86_64.iso 192.168.248.1
 
 Leave the foreground server running until installation finishes. From another terminal, use `nbdinfo nbd://192.168.248.1:10809/archiso` to check that it exports the expected ISO size and reports `is_read_only: true`. If the Mac waits for the ISO, check `nmcli device status` for the Thunderbolt interface on the server. Activate the profile with `sudo nmcli connection up omacarchy-boot-thunderbolt` if the interface is present and the profile is inactive. Once installation is complete, stop the server with Ctrl+C and delete the two profiles with `sudo nmcli connection delete omacarchy-boot-thunderbolt omacarchy-boot-address`.
 
+If a network boot stalls during systemd startup, check the server's DHCP log with `sudo journalctl -b -t dnsmasq-dhcp`. The initramfs and the live system should get the same IPv4 address. Older EFI bundles can acquire a different lease when the live system starts, cutting off the ISO while boot jobs are still reading it. Rebuild the ISO and EFI bundle from this checkout for the DHCP handoff fix, or configure the DHCP server to reserve one IPv4 address for the Mac's Thunderbolt MAC address across both boot stages.
+
 ### Prepare the Mac’s internal disk from Linux
 
 This procedure erases the target disk’s partition layout, including macOS and local recovery if present. Back up anything you need, including Apple Wi-Fi firmware, before erasing. On a T2 Mac, set Secure Boot to **No Security** from macOS Recovery before erasing. If you plan to use an external EFI volume, also allow booting from external media. [Apple Startup Security Utility](https://support.apple.com/guide/mac-help/use-macos-recovery-on-an-intel-based-mac-mchl338cf9a8/mac)

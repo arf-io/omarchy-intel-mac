@@ -118,12 +118,24 @@ run_hook() {
 }
 
 run_latehook() {
-    [ -n "$omacarchy_peer" ] || return 0
-    # NetworkManager must leave the link that backs the entire live root up.
-    local nic
-    nic=$(ip route get "$omacarchy_peer" | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
-    if [ -n "$nic" ]; then
-        mkdir -p /sysroot/etc/NetworkManager/conf.d
-        printf '[keyfile]\nunmanaged-devices=interface-name:%s\n' "$nic" > /sysroot/etc/NetworkManager/conf.d/omacarchy-boot-link.conf
-    fi
+  [ -n "$omacarchy_peer" ] || return 0
+  local nic mac
+  nic=$(ip route get "$omacarchy_peer" | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
+  [ -n "$nic" ] || return 0
+  mac=$(cat "/sys/class/net/$nic/address") || return 1
+
+  # Keep the NBD socket's address and renew the initramfs lease using the same DHCP identity.
+  mkdir -p /sysroot/etc/systemd/network /sysroot/etc/NetworkManager/conf.d
+  cat > /sysroot/etc/systemd/network/00-omacarchy-boot-link.network <<EOF
+[Match]
+MACAddress=$mac
+
+[Network]
+DHCP=ipv4
+KeepConfiguration=yes
+
+[DHCPv4]
+ClientIdentifier=mac
+EOF
+  printf '[keyfile]\nunmanaged-devices=mac:%s\n' "$mac" > /sysroot/etc/NetworkManager/conf.d/omacarchy-boot-link.conf
 }
