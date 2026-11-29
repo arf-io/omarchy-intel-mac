@@ -1,14 +1,14 @@
 pkgname=targetdm-dkms
-pkgver=1.1
+pkgver=1.3
 pkgrel=1
 pkgdesc='Apple Thunderbolt Target Disk Mode initiator for Linux'
 arch=(any)
 license=('GPL-2.0-only')
 depends=(dkms)
 source=(targetdm.c Makefile dkms.conf)
-sha256sums=('696893cdf2918c14c223e009c05a3c922505082aad5cad3d6d2a12d11737a2be'
-            'db06e4545d41aa277180f99fe8a2b20fb827167a660bbd79491b02e9acbb3de6'
-            'dc328e31743a5d37add3c76721e5948d3a32d8939ca6b7780943b36db58f84cc')
+sha256sums=('e30104bb02f4208a75419abee6123b59d2177aee2b849edabefc2b071a951b46'
+            '4d6fbfc4eb4624d0b258a54a7e2777979a7f47498c8bd2228de6875cd2951e42'
+            '6f0ed61fe698e134ca75ee1f61466dc2be31ad44723f724a8a11452dbd304498')
 
 package() {
     install -Dm644 -t "$pkgdir/usr/src/targetdm-$pkgver" "$srcdir"/{targetdm.c,Makefile,dkms.conf}
